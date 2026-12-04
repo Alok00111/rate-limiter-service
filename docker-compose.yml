@@ -1,0 +1,46 @@
+# Three service instances sharing one Redis, behind an nginx load balancer,
+# with Prometheus scraping metrics.
+#
+#   docker compose up --build
+#   curl -i localhost:8080/v1/check -d '{"rule":"login","key":"alice"}'
+#   open http://localhost:9090   (Prometheus)
+
+x-ratelimiter: &ratelimiter
+  build: .
+  environment:
+    REDIS_ADDR: redis:6379
+    FAILURE_POLICY: local
+    INSTANCES: "3"
+  depends_on:
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-ttl"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 10
+
+  ratelimiter-1: *ratelimiter
+  ratelimiter-2: *ratelimiter
+  ratelimiter-3: *ratelimiter
+
+  lb:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:8080"
+    depends_on: [ratelimiter-1, ratelimiter-2, ratelimiter-3]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on: [ratelimiter-1, ratelimiter-2, ratelimiter-3]
